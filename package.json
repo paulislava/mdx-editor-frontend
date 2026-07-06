@@ -1,0 +1,67 @@
+{
+  "name": "@paulislava/mdx-editor-frontend",
+  "version": "0.0.7",
+  "description": "MDX Editor Frontend part",
+  "bin": {
+    "serialize-mdx-components": "./bin/serialize-mdx-components.js"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "develop": "tsc -w",
+    "build": "tsc",
+    "storybook": "storybook dev",
+    "build:storybook": "npm run storybook:build -s public -o build-sb",
+    "storybook:build": "storybook build --quiet -o build-sb",
+    "storybook:extract": "storybook extract build-sb ./build-sb/stories.json"
+  },
+  "author": {
+    "name": "Pavel Kondratov",
+    "email": "p-kondratov@mail.ru",
+    "url": "https://paulislava.space"
+  },
+  "license": "ISC",
+  "devDependencies": {
+    "@chromatic-com/storybook": "1.3.3",
+    "@storybook/addon-essentials": "8.0.9",
+    "@storybook/addon-interactions": "8.0.9",
+    "@storybook/addon-links": "8.0.9",
+    "@storybook/addon-onboarding": "8.0.9",
+    "@storybook/addon-webpack5-compiler-swc": "1.0.2",
+    "@storybook/blocks": "8.0.9",
+    "@storybook/react": "8.0.9",
+    "@storybook/react-webpack5": "8.0.9",
+    "@storybook/test": "8.0.9",
+    "@types/node": "22.15.24",
+    "@types/react": "^18",
+    "react": "18.3.1",
+    "storybook": "8.0.9",
+    "typescript": "5.8.3"
+  },
+  "peerDependencies": {
+    "react": "^18"
+  },
+  "main": "dist/index.js",
+  "module": "dist/index.js",
+  "typings": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "bin"
+  ],
+  "exports": {
+    ".": "./dist/index.js",
+    "./story": "./dist/Story.js",
+    "./components": "./dist/utils/components.js"
+  },
+  "maintainers": [
+    {
+      "name": "Pavel Kondratov",
+      "email": "p-kondratov@mail.ru",
+      "url": "https://developers.sber.ru/"
+    }
+  ],
+  "dependencies": {
+    "@mdx-js/mdx": "3.1.1",
+    "recma-mdx-escape-missing-components": "1.2.4"
+  },
+  "type": "module"
+}
