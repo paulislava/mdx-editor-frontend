@@ -20,6 +20,74 @@ type ComponentsConfig = {
   outputFile?: string;
 };
 
+type LiteralValue = string | number | boolean;
+type ValueDescription = { value: LiteralValue; description: string };
+
+type Attribute = {
+  name: string;
+  type?: string;
+  possibleTypes: string[];
+  possibleValues: LiteralValue[];
+  description?: string;
+  valueDescriptions?: ValueDescription[];
+};
+
+type ComponentInfo = Attribute[] | { description: string; attributes: Attribute[] };
+
+const primitiveTypes = new Map<number, string>([
+  [ts.TypeFlags.Any, 'any'],
+  [ts.TypeFlags.Unknown, 'unknown'],
+  [ts.TypeFlags.String, 'string'],
+  [ts.TypeFlags.Number, 'number'],
+  [ts.TypeFlags.BigInt, 'bigint'],
+  [ts.TypeFlags.ESSymbol, 'symbol'],
+  [ts.TypeFlags.Void, 'void'],
+  [ts.TypeFlags.Undefined, 'undefined'],
+  [ts.TypeFlags.Null, 'null'],
+  [ts.TypeFlags.Never, 'never'],
+  [ts.TypeFlags.NonPrimitive, 'object'],
+]);
+
+function getPrimitiveType(type: ts.Type) {
+  if (type.flags & ts.TypeFlags.Boolean) return 'boolean';
+  return primitiveTypes.get(type.flags);
+}
+
+function getLiteralValue(type: ts.Type, checker: ts.TypeChecker) {
+  if (type.isStringLiteral() || type.isNumberLiteral()) return type.value;
+  if (type.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(type) === 'true';
+  return undefined;
+}
+
+function parseValueDescription(text: string): ValueDescription | undefined {
+  const match =
+    /^("(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false)\s+([\s\S]+)$/.exec(
+      text.trim()
+    );
+  if (!match) return undefined;
+
+  try {
+    const value = JSON.parse(match[1]) as LiteralValue;
+    if (typeof value === 'number' && !Number.isFinite(value)) return undefined;
+    return { value, description: match[2].trim() };
+  } catch {
+    return undefined;
+  }
+}
+
+function unwrapExpression(expression: ts.Expression): ts.Expression {
+  if (
+    ts.isParenthesizedExpression(expression) ||
+    ts.isAsExpression(expression) ||
+    ts.isTypeAssertionExpression(expression) ||
+    ts.isSatisfiesExpression(expression) ||
+    ts.isNonNullExpression(expression)
+  ) {
+    return unwrapExpression(expression.expression);
+  }
+  return expression;
+}
+
 export async function getComponentsConfig() {
   const root = process.cwd();
 
@@ -46,56 +114,149 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
   const configFile = ts.readJsonConfigFile(configPath, ts.sys.readFile);
 
   // Берем все файлы, отслеживаемые tsconfig.json
-  const {
-    fileNames,
-    options: { paths, baseUrl },
-  } = ts.parseJsonSourceFileConfigFileContent(configFile, ts.sys, './');
+  const { fileNames, options } = ts.parseJsonSourceFileConfigFileContent(
+    configFile,
+    ts.sys,
+    path.dirname(configPath)
+  );
+  const program = ts.createProgram(fileNames, options);
+  const checker = program.getTypeChecker();
 
-  const program = ts.createProgram(fileNames, { paths, baseUrl });
+  function getDocumentation(symbol: ts.Symbol): string | undefined {
+    const summary = ts.displayPartsToString(symbol.getDocumentationComment(checker)).trim();
+    if (summary) return summary;
 
-  const checker = program.getTypeChecker() as ts.TypeChecker;
-  function serializeAttrs(symbol: any) {
-    const rootType = checker.getTypeOfSymbol(symbol);
+    const description = symbol.getJsDocTags(checker).find((tag) => tag.name === 'description');
+    return ts.displayPartsToString(description?.text).trim() || undefined;
+  }
 
-    // Берем пропсы из типа Component.defaultProps
-    let defaultPropsVar = rootType.getProperty('defaultProps');
+  function resolveAlias(symbol: ts.Symbol): ts.Symbol {
+    return symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  }
 
-    if (!defaultPropsVar) {
-      defaultPropsVar = rootType.getCallSignatures()?.[0]?.getParameters()[0];
+  function getValueSymbol(declaration?: ts.Declaration): ts.Symbol | undefined {
+    if (!declaration) return undefined;
+    if (ts.isShorthandPropertyAssignment(declaration)) {
+      return checker.getShorthandAssignmentValueSymbol(declaration);
+    }
+    if (
+      (ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
+      declaration.initializer
+    ) {
+      return checker.getSymbolAtLocation(unwrapExpression(declaration.initializer));
+    }
+    return undefined;
+  }
 
-      if (!defaultPropsVar) {
-        return [];
+  function describeComponent(
+    symbol: ts.Symbol | undefined,
+    visited = new Set<ts.Symbol>()
+  ): string | undefined {
+    if (!symbol || visited.has(symbol)) return undefined;
+    visited.add(symbol);
+
+    const description = getDocumentation(symbol);
+    if (description) return description;
+    if (symbol.flags & ts.SymbolFlags.Alias)
+      return describeComponent(resolveAlias(symbol), visited);
+
+    return describeComponent(getValueSymbol(symbol.valueDeclaration), visited);
+  }
+
+  function getValueDescriptions(
+    property: ts.Symbol,
+    propType: ts.Type,
+    possibleValues: LiteralValue[]
+  ): ValueDescription[] {
+    const descriptions = new Map<LiteralValue, string>();
+    const visitedTypes = new Set<ts.Symbol>();
+
+    function readValueTags(symbol: ts.Symbol) {
+      for (const tag of symbol.getJsDocTags(checker)) {
+        if (tag.name !== 'value') continue;
+        const parsed = parseValueDescription(ts.displayPartsToString(tag.text));
+        if (parsed) descriptions.set(parsed.value, parsed.description);
       }
     }
 
+    function readTypeAliases(node: ts.TypeNode) {
+      if (ts.isParenthesizedTypeNode(node)) readTypeAliases(node.type);
+      if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node))
+        node.types.forEach(readTypeAliases);
+      if (!ts.isTypeReferenceNode(node)) return;
+
+      const reference = checker.getSymbolAtLocation(node.typeName);
+      if (!reference) return;
+      const alias = resolveAlias(reference);
+      if (visitedTypes.has(alias) || !(alias.flags & ts.SymbolFlags.TypeAlias)) return;
+      visitedTypes.add(alias);
+      for (const declaration of alias.declarations ?? []) {
+        if (ts.isTypeAliasDeclaration(declaration)) readTypeAliases(declaration.type);
+      }
+      readValueTags(alias);
+    }
+
+    for (const part of propType.isUnion() ? propType.types : [propType]) {
+      const symbol = part.getSymbol();
+      if (!symbol || !(symbol.flags & ts.SymbolFlags.EnumMember)) continue;
+      const value = getLiteralValue(part, checker);
+      const description = getDocumentation(symbol);
+      if (value !== undefined && description) descriptions.set(value, description);
+    }
+
+    for (const declaration of property.declarations ?? []) {
+      if (
+        (ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration)) &&
+        declaration.type
+      ) {
+        readTypeAliases(declaration.type);
+      }
+    }
+    readValueTags(property);
+
+    return possibleValues.flatMap((value) => {
+      const description = descriptions.get(value);
+      return description ? [{ value, description }] : [];
+    });
+  }
+
+  function serializeAttrs(symbol: ts.Symbol): Attribute[] {
+    const componentType = checker.getTypeOfSymbol(symbol);
+    const props =
+      componentType.getCallSignatures()[0]?.getParameters()[0] ??
+      componentType.getProperty('defaultProps');
+    if (!props) return [];
+
     return checker
-      .getTypeOfSymbol(defaultPropsVar)
+      .getTypeOfSymbol(props)
       .getProperties()
-      .map((s) => {
-        const propType = checker.getTypeOfSymbol(s);
+      .map((property) => {
+        const propType = checker.getTypeOfSymbol(property);
+        const primitive =
+          getPrimitiveType(propType) ?? getPrimitiveType(checker.getNonNullableType(propType));
+        const possibleTypes: string[] = [];
+        const possibleValues: Attribute['possibleValues'] = [];
 
-        // @ts-expect-error
-        let propTypeName = propType.intrinsicName;
-
-        const possibleValues: any[] = [];
-        const possibleTypes: any[] = [];
-
-        // @ts-expect-error
-        propType.types?.forEach((t) => {
-          if (t.intrinsicName) {
-            possibleTypes.push(t.intrinsicName);
-          }
-
-          if (t.value) {
-            possibleValues.push(t.value);
-          }
-        });
-
-        if (!propTypeName && possibleValues.length > 0) {
-          propTypeName = 'enum';
+        for (const part of propType.isUnion() ? propType.types : [propType]) {
+          const literal = getLiteralValue(part, checker);
+          const name =
+            getPrimitiveType(part) ?? (typeof literal === 'boolean' ? String(literal) : undefined);
+          if (propType.isUnion() && name) possibleTypes.push(name);
+          if (primitive !== 'boolean' && literal !== undefined) possibleValues.push(literal);
         }
 
-        return { name: s.getName(), type: propTypeName, possibleTypes, possibleValues };
+        const description = getDocumentation(property);
+        const valueDescriptions = possibleValues.length
+          ? getValueDescriptions(property, propType, possibleValues)
+          : [];
+        return {
+          name: property.getName(),
+          type: primitive ?? (possibleValues.length > 0 ? 'enum' : undefined),
+          possibleTypes,
+          possibleValues,
+          ...(description ? { description } : {}),
+          ...(valueDescriptions.length ? { valueDescriptions } : {}),
+        };
       });
   }
 
@@ -104,15 +265,7 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
     expression: ts.Expression,
     active = new Set<ts.Node>()
   ): ts.ObjectLiteralElementLike[] {
-    if (
-      ts.isParenthesizedExpression(expression) ||
-      ts.isAsExpression(expression) ||
-      ts.isTypeAssertionExpression(expression) ||
-      ts.isSatisfiesExpression(expression) ||
-      ts.isNonNullExpression(expression)
-    ) {
-      return getComponentsRows(expression.expression, active);
-    }
+    expression = unwrapExpression(expression);
 
     if (ts.isObjectLiteralExpression(expression)) {
       if (active.has(expression)) return [];
@@ -128,10 +281,8 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
     }
 
     if (ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression)) {
-      let symbol = checker.getSymbolAtLocation(expression);
-      if (symbol?.flags && symbol.flags & ts.SymbolFlags.Alias)
-        symbol = checker.getAliasedSymbol(symbol);
-      const declaration = symbol?.valueDeclaration;
+      const symbol = checker.getSymbolAtLocation(expression);
+      const declaration = symbol && resolveAlias(symbol).valueDeclaration;
       if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
         if (active.has(declaration)) return [];
         active.add(declaration);
@@ -143,14 +294,14 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
     return [];
   }
 
-  const mdxTypes: Record<string, any> = {};
+  const mdxTypes: Record<string, ComponentInfo> = Object.create(null);
 
   console.log('Generate MDX-components info...');
 
   let attributesCount = 0;
 
   sources.forEach((sourceData) => {
-    const source = program.getSourceFile(sourceData.file);
+    const source = program.getSourceFile(path.resolve(root, sourceData.file));
 
     if (!source) {
       throw new Error(`Source file ${sourceData.file} not found.`);
@@ -177,8 +328,10 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
           return;
         }
         const attributes = serializeAttrs(symbol);
+        const description =
+          getDocumentation(symbol) ?? describeComponent(getValueSymbol(component));
         console.log(`Attrs count: (${attributes.length})`);
-        mdxTypes[tagText] = attributes;
+        mdxTypes[tagText] = description ? { description, attributes } : attributes;
         attributesCount += attributes.length;
       });
     });
