@@ -1,6 +1,6 @@
 {
   "name": "@paulislava/mdx-editor-frontend",
-  "version": "1.0.15",
+  "version": "3.0.0",
   "description": "MDX Editor Frontend part",
   "bin": {
     "serialize-mdx-components": "./bin/serialize-mdx-components.js"
