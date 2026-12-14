@@ -99,18 +99,48 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
       });
   }
 
-  const assignmentsKinds = [
-    ts.SyntaxKind.PropertyAssignment,
-    ts.SyntaxKind.ShorthandPropertyAssignment,
-  ];
-
-  // Ищем рекурсивно ноды с нужными kind
-  function getComponentsRows(node: any) {
-    if (assignmentsKinds.includes(node.kind)) {
-      return node;
+  // Разворачиваем только объекты наборов компонентов, не тела самих компонентов.
+  function getComponentsRows(
+    expression: ts.Expression,
+    active = new Set<ts.Node>()
+  ): ts.ObjectLiteralElementLike[] {
+    if (
+      ts.isParenthesizedExpression(expression) ||
+      ts.isAsExpression(expression) ||
+      ts.isTypeAssertionExpression(expression) ||
+      ts.isSatisfiesExpression(expression) ||
+      ts.isNonNullExpression(expression)
+    ) {
+      return getComponentsRows(expression.expression, active);
     }
 
-    return node.getChildren().flatMap(getComponentsRows);
+    if (ts.isObjectLiteralExpression(expression)) {
+      if (active.has(expression)) return [];
+      active.add(expression);
+      const rows = expression.properties.flatMap((property) => {
+        if (ts.isSpreadAssignment(property)) return getComponentsRows(property.expression, active);
+        if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))
+          return [property];
+        return [];
+      });
+      active.delete(expression);
+      return rows;
+    }
+
+    if (ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression)) {
+      let symbol = checker.getSymbolAtLocation(expression);
+      if (symbol?.flags && symbol.flags & ts.SymbolFlags.Alias)
+        symbol = checker.getAliasedSymbol(symbol);
+      const declaration = symbol?.valueDeclaration;
+      if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
+        if (active.has(declaration)) return [];
+        active.add(declaration);
+        const rows = getComponentsRows(declaration.initializer, active);
+        active.delete(declaration);
+        return rows;
+      }
+    }
+    return [];
   }
 
   const mdxTypes: Record<string, any> = {};
@@ -127,35 +157,30 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
     }
 
     ts.forEachChild(source, (node) => {
-      // Ищем переменную components в файле
-      if (
-        ts.isVariableStatement(node) &&
-        node.declarationList.declarations[0].name.getText() === sourceData.varName
-      ) {
-        const components = getComponentsRows(node);
+      if (!ts.isVariableStatement(node)) return;
+      const declaration = node.declarationList.declarations.find(
+        (item) => ts.isIdentifier(item.name) && item.name.text === sourceData.varName
+      );
+      if (!declaration?.initializer) return;
 
-        components.forEach((component: any) => {
-          const tag = component.getChildAt(0);
-          const tagText = tag.getText();
+      const components = getComponentsRows(declaration.initializer);
+      components.forEach((component) => {
+        if (!ts.isPropertyAssignment(component) && !ts.isShorthandPropertyAssignment(component))
+          return;
+        const tag = component.name;
+        const tagText = tag.getText();
 
-          console.log(`Tag: ${tagText}`);
-
-          const symbol = checker.getSymbolAtLocation(tag);
-
-          if (!symbol) {
-            mdxTypes[tagText] = [];
-
-            return;
-          }
-
-          const attributes = serializeAttrs(symbol);
-
-          console.log(`Attrs count: (${attributes.length})`);
-
-          mdxTypes[tagText] = attributes;
-          attributesCount += attributes.length;
-        });
-      }
+        console.log(`Tag: ${tagText}`);
+        const symbol = checker.getSymbolAtLocation(tag);
+        if (!symbol) {
+          mdxTypes[tagText] = [];
+          return;
+        }
+        const attributes = serializeAttrs(symbol);
+        console.log(`Attrs count: (${attributes.length})`);
+        mdxTypes[tagText] = attributes;
+        attributesCount += attributes.length;
+      });
     });
   });
 

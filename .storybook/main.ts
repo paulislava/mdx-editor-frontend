@@ -17,5 +17,15 @@ const config: StorybookConfig = {
   docs: {
     autodocs: 'tag',
   },
+  webpackFinal: async (webpackConfig) => {
+    webpackConfig.resolve = {
+      ...webpackConfig.resolve,
+      extensionAlias: {
+        ...webpackConfig.resolve?.extensionAlias,
+        '.js': ['.ts', '.tsx', '.js'],
+      },
+    };
+    return webpackConfig;
+  },
 };
 export default config;

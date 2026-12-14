@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { evaluate } from '@mdx-js/mdx';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { compileMdx as compileMdxSource } from './compiler.js';
+import { createMdxElement } from './runtime.js';
 import type { MDXComponents } from 'mdx/types';
-import * as runtime from 'react/jsx-runtime';
 import { StoryFn } from '@storybook/react';
 import { Node } from 'unist';
 import { visit } from 'unist-util-visit';
@@ -42,103 +42,120 @@ type ReactNode = Node & {
   attributes: any[];
 };
 
-const errorContent = (error: Error | MdxRenderError | null) => {
-  if (!error) return null;
+type PreviewRequest = {
+  source: string;
+  fromEditor: boolean;
+  batch: boolean;
+};
 
-  // Если это уже объект MdxRenderError, возвращаем как есть
-  if ('type' in error) {
-    return JSON.stringify(error);
-  }
-
-  // Если это обычная ошибка
-  const content = JSON.stringify(error);
-
-  try {
-    const parsedError = JSON.parse(content);
-
-    if (!parsedError || !Object.keys(parsedError).length) {
-      console.log(`Parsed`, parsedError);
-      console.log(`New content`, JSON.stringify({ message: error.message }));
-      return JSON.stringify({ message: error.message });
-    }
-
-    return content;
-  } catch {
-    return content;
+const reportDiagnostics = (request: PreviewRequest, diagnostics: MdxRenderError[]) => {
+  if (request.batch) {
+    window.parent.postMessage({ mdxSource: request.source, mdxDiagnostics: diagnostics }, '*');
+  } else if (request.fromEditor || window.parent === window) {
+    diagnostics.forEach((diagnostic) => {
+      window.parent.postMessage({ mdxError: JSON.stringify(diagnostic) }, '*');
+    });
   }
 };
 
-const sendError = (error: Error | MdxRenderError | null, source?: string) => {
-  console.log(`sendError${source ? ` from ${source}` : ''}: `);
+const toRenderError = (error: unknown): MdxRenderError =>
+  error instanceof Error ? { ...error, message: error.message } : { message: String(error) };
 
-  if (error && 'type' in error && error.type === 'warning') {
-    console.warn('MDX Warning:', error.message);
-    console.dir(error, { depth: null });
-  } else if (error) {
-    console.error('MDX Error:', error);
-    console.dir(error, { depth: null });
-  }
+const pluginReplaceMissingComponents = (
+  knownComponents: Record<string, any>,
+  diagnostics: MdxRenderError[]
+) => {
+  return (tree: ReactNode, file: any) => {
 
-  window.parent.postMessage(
-    {
-      mdxError: error && errorContent(error),
-    },
-    '*'
-  );
-};
-
-const pluginReplaceMissingComponents = (knownComponents: Record<string, any> = {}) => {
-  return (tree: ReactNode) => {
-    const warnings: Array<MdxRenderError> = [];
-
-    visit(tree, (node) => {
-      // Находим JSX элементы
-      if (node.type === 'mdxJsxFlowElement' || node.type === 'mdxJsxTextElement') {
-        const componentName = node.name;
-
-        // Если компонент не HTML-элемент и не в списке известных
-        if (componentName && !/^[a-z]/.test(componentName) && !(componentName in knownComponents)) {
-          // Сохраняем предупреждение
-          warnings.push({
-            message: `Компонент "${componentName}" не найден в списке доступных компонентов и заменен на заглушку`,
-            place: node.position,
-            ruleId: 'missing-component',
-            type: 'warning',
-            source: 'missingComponents',
-            line: node.position?.start?.line,
-            column: node.position?.start?.column,
-          });
-
-          // Заменяем на компонент-заглушку
-          node.name = 'MissingComponent';
-          // Добавляем оригинальное имя как prop
-          node.attributes = node.attributes || [];
-          node.attributes.push({
-            type: 'mdxJsxAttribute',
-            name: 'originalName',
-            value: componentName,
+    const isMissing = (name: string | undefined, node: any) => {
+      if (
+        !name ||
+        /^[a-z]/.test(name) ||
+        name in knownComponents ||
+        file.data.mdxLocalBindings?.get(node)?.has(name.split('.')[0])
+      )
+        return false;
+      let namespace: any = knownComponents;
+      for (const segment of name.split('.')) {
+        if (
+          !namespace ||
+          !['object', 'function'].includes(typeof namespace) ||
+          !(segment in namespace)
+        )
+          return true;
+        namespace = namespace[segment];
+      }
+      return false;
+    };
+    const warn = (name: string, position: any) => {
+      const original = file.data.mdxOriginalPosition?.(position) || position;
+      diagnostics.push({
+        message: `Компонент "${name}" не найден в списке доступных компонентов и заменен на заглушку`,
+        place: original,
+        ruleId: 'missing-component',
+        type: 'warning',
+        source: 'missingComponents',
+        line: original?.start?.line,
+        column: original?.start?.column,
+      });
+    };
+    const jsxName = (name: any): string | undefined => {
+      if (name?.type === 'JSXIdentifier') return name.name;
+      if (name?.type === 'JSXMemberExpression')
+        return `${jsxName(name.object)}.${jsxName(name.property)}`;
+      return undefined;
+    };
+    const walkExpression = (node: any) => {
+      if (node?.type === 'JSXElement') {
+        const name = jsxName(node.openingElement.name);
+        if (name && isMissing(name, node)) {
+          const position = node.loc && {
+            start: { ...node.loc.start, column: node.loc.start.column + 1 },
+            end: { ...node.loc.end, column: node.loc.end.column + 1 },
+          };
+          warn(name, position);
+          node.openingElement.name = { type: 'JSXIdentifier', name: 'MissingComponent' };
+          if (node.closingElement)
+            node.closingElement.name = { type: 'JSXIdentifier', name: 'MissingComponent' };
+          node.openingElement.attributes.push({
+            type: 'JSXAttribute',
+            name: { type: 'JSXIdentifier', name: 'originalName' },
+            value: { type: 'Literal', value: name },
           });
         }
       }
+      for (const [key, value] of Object.entries(node || {})) {
+        if (key === 'loc' || key === 'position' || key === 'comments') continue;
+        if (Array.isArray(value))
+          value.forEach((child) => {
+            if (child?.type) walkExpression(child);
+          });
+        else if ((value as any)?.type) walkExpression(value);
+      }
+    };
+    visit(tree, (node: any) => {
+      if (
+        (node.type === 'mdxJsxFlowElement' || node.type === 'mdxJsxTextElement') &&
+        isMissing(node.name, node)
+      ) {
+        const name = node.name;
+        warn(name, node.position);
+        node.name = 'MissingComponent';
+        node.attributes = node.attributes || [];
+        node.attributes.push({ type: 'mdxJsxAttribute', name: 'originalName', value: name });
+      }
+      if (node.data?.estree) walkExpression(node.data.estree);
+      for (const attribute of node.attributes || []) {
+        if (attribute.data?.estree) walkExpression(attribute.data.estree);
+        if (attribute.value?.data?.estree) walkExpression(attribute.value.data.estree);
+      }
     });
 
-    // Отправляем все предупреждения после обхода дерева
-    if (warnings.length > 0) {
-      warnings.forEach((warning) => {
-        sendError(warning, 'pluginReplaceMissingComponents');
-      });
-
-      // Также отправляем сводку в консоль
-      console.warn(`🔔 Найдено ${warnings.length} отсутствующих компонентов:`);
-      warnings.forEach((warning) => {
-        console.warn(`   - ${warning.message}${warning.place ? ` (строка ${warning.line})` : ''}`);
-      });
-    }
   };
 };
 
 type MdxWithBoundaryProps = {
-  sendError?: boolean;
+  onRenderError: (error: Error) => void;
   Mdx: React.ReactNode;
   SectionComp: React.ComponentType<any>;
   sectionProps: any;
@@ -156,9 +173,8 @@ class MdxWithBoundary extends React.Component<MdxWithBoundaryProps, MdxWithBound
     this.state = { error: undefined };
   }
 
-  async componentDidUpdate(prevProps: MdxWithBoundaryProps) {
+  componentDidUpdate(prevProps: MdxWithBoundaryProps) {
     if (prevProps.Mdx !== this.props.Mdx && this.state.error) {
-      sendError(null);
       this.setState((state) => ({ ...state, error: undefined }));
     }
   }
@@ -168,9 +184,7 @@ class MdxWithBoundary extends React.Component<MdxWithBoundaryProps, MdxWithBound
   }
 
   componentDidCatch(error: Error) {
-    sendError(error, 'MdxWithBoundary');
-    console.dir(error, { depth: null });
-    console.error('Error caught by Error Boundary:', error);
+    this.props.onRenderError(error);
   }
 
   render() {
@@ -202,9 +216,12 @@ export function getTemplate<SectionProps extends Record<string, any>>(
   sectionPropsGetter?: (white: boolean, props: any) => SectionProps
 ): StoryFn<{ source: string }> {
   return ({ source, ...otherProps }) => {
-    const [error, setError] = useState<Error | null>(null);
-
-    const [MDX, setMDX] = useState<React.ReactNode>(null);
+    const requestRef = useRef<PreviewRequest | null>(null);
+    const [error, setError] = useState<MdxRenderError | null>(null);
+    const [preview, setPreview] = useState<{
+      element: React.ReactNode;
+      onRenderError: (error: Error) => void;
+    } | null>(null);
 
     const [sectionProps, sectionPropsWhite] = useMemo(
       () => [
@@ -214,60 +231,75 @@ export function getTemplate<SectionProps extends Record<string, any>>(
       [otherProps, sectionPropsGetter]
     );
 
-    useEffect(() => {
-      window.parent.postMessage(
-        {
-          mdxLoaded: true,
-        },
-        '*'
-      );
-      console.log('MDX Loaded');
-    }, []);
-
     const compileMdx = useCallback(
-      async (content: string) => {
-        // const preparedContent = content.replace(/\{[a-zA-Z0-9_]+\}/gim, '{undefined}');
+      async (request: PreviewRequest) => {
+        const previous = requestRef.current;
+        if (
+          previous?.source === request.source &&
+          previous.fromEditor === request.fromEditor &&
+          previous.batch === request.batch
+        ) {
+          return;
+        }
 
-        const MdxContent = await evaluate(content, {
-          ...runtime,
-          remarkPlugins: [[pluginReplaceMissingComponents, components]],
-        }).catch((e) => {
-          setError(e);
-
-          sendError(e, 'evaluate');
-
-          return null;
-        });
-
-        if (!MdxContent) return;
+        requestRef.current = request;
+        const diagnostics: MdxRenderError[] = [];
 
         try {
-          const Mdx = MdxContent.default({ components: { MissingComponent, ...components } });
-          setMDX(Mdx);
+          const compiledSource = await compileMdxSource(request.source, {
+            knownComponents: null,
+            unknownComponents: 'ignore',
+            legacyTightJsxParagraphs: true,
+            mdxOptions: { remarkPlugins: [[pluginReplaceMissingComponents, components, diagnostics]] },
+          });
+          if (requestRef.current !== request) return;
+
+          const element = await createMdxElement(compiledSource, {
+            components: { MissingComponent, ...components },
+          });
+          if (requestRef.current !== request) return;
+
+          reportDiagnostics(request, diagnostics);
+          setPreview({
+            element,
+            onRenderError: (error) => {
+              if (requestRef.current === request) {
+                const diagnostic = toRenderError(error);
+                reportDiagnostics(request, request.batch ? [...diagnostics, diagnostic] : [diagnostic]);
+              }
+            },
+          });
           setError(null);
-        } catch (e: any) {
-          setError(e);
-          sendError(e, 'render MdxContent.default');
+        } catch (error) {
+          if (requestRef.current !== request) return;
+          const diagnostic = toRenderError(error);
+          setError(diagnostic);
+          reportDiagnostics(request, [diagnostic]);
         }
       },
       [components]
     );
 
     useEffect(() => {
-      compileMdx(source);
-    }, [source, compileMdx]);
-
-    useEffect(() => {
-      const handleMessage = (message: MessageEvent) => {
-        if (message.data?.mdx !== undefined) {
-          compileMdx(String(message.data.mdx));
-        }
+      const handleMessage = (event: MessageEvent) => {
+        if (event.source !== window.parent || typeof event.data?.mdx !== 'string') return;
+        void compileMdx({ source: event.data.mdx, fromEditor: true, batch: event.data.mdxDiagnostics === true });
       };
 
       window.addEventListener('message', handleMessage);
+      window.parent.postMessage({ mdxLoaded: true }, '*');
 
-      return () => window.removeEventListener('message', handleMessage);
+      return () => {
+        requestRef.current = null;
+        window.removeEventListener('message', handleMessage);
+      };
     }, [compileMdx]);
+
+    useEffect(() => {
+      if (!requestRef.current?.fromEditor) {
+        void compileMdx({ source, fromEditor: false, batch: false });
+      }
+    }, [source, compileMdx]);
 
     if (error) {
       return (
@@ -278,7 +310,7 @@ export function getTemplate<SectionProps extends Record<string, any>>(
       );
     }
 
-    if (!MDX) {
+    if (!preview) {
       return <>no content</>;
     }
 
@@ -287,7 +319,8 @@ export function getTemplate<SectionProps extends Record<string, any>>(
         SectionComp={SectionComp}
         sectionProps={sectionProps}
         sectionPropsWhite={sectionPropsWhite}
-        Mdx={MDX}
+        Mdx={preview.element}
+        onRenderError={preview.onRenderError}
       />
     );
   };

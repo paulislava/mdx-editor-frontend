@@ -1,18 +1,19 @@
 {
   "name": "@paulislava/mdx-editor-frontend",
-  "version": "0.0.7",
+  "version": "1.0.15",
   "description": "MDX Editor Frontend part",
   "bin": {
     "serialize-mdx-components": "./bin/serialize-mdx-components.js"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "npm run build && node --test test/*.test.mjs",
     "develop": "tsc -w",
     "build": "tsc",
     "storybook": "storybook dev",
     "build:storybook": "npm run storybook:build -s public -o build-sb",
     "storybook:build": "storybook build --quiet -o build-sb",
-    "storybook:extract": "storybook extract build-sb ./build-sb/stories.json"
+    "storybook:extract": "storybook extract build-sb ./build-sb/stories.json",
+    "postbuild": "node bin/build-type-entries.cjs"
   },
   "author": {
     "name": "Pavel Kondratov",
@@ -21,7 +22,11 @@
   },
   "license": "ISC",
   "devDependencies": {
+    "@babel/core": "7.23.6",
+    "@babel/preset-env": "7.26.9",
+    "@babel/preset-react": "7.23.3",
     "@chromatic-com/storybook": "1.3.3",
+    "@mdx-js/react": "1.6.22",
     "@storybook/addon-essentials": "8.0.9",
     "@storybook/addon-interactions": "8.0.9",
     "@storybook/addon-links": "8.0.9",
@@ -33,9 +38,14 @@
     "@storybook/test": "8.0.9",
     "@types/node": "22.15.24",
     "@types/react": "^18",
+    "esbuild": "0.20.2",
+    "jsdom": "22.1.0",
+    "mdx-legacy-compiler": "npm:@mdx-js/mdx@1.6.22",
     "react": "18.3.1",
+    "react-dom": "18.3.1",
     "storybook": "8.0.9",
-    "typescript": "5.8.3"
+    "typescript": "5.8.3",
+    "unist-util-visit-legacy": "npm:unist-util-visit@2.0.3"
   },
   "peerDependencies": {
     "react": "^18"
@@ -50,18 +60,78 @@
   "exports": {
     ".": "./dist/index.js",
     "./story": "./dist/Story.js",
-    "./components": "./dist/utils/components.js"
+    "./components": "./dist/utils/components.js",
+    "./comments": {
+      "types": "./dist/comments.d.ts",
+      "import": "./dist/comments.js",
+      "default": "./dist/comments.js"
+    },
+    "./compiler": {
+      "types": "./dist/compiler.d.ts",
+      "import": "./dist/compiler.js",
+      "default": "./dist/compiler.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js",
+      "default": "./dist/runtime.js"
+    },
+    "./types": {
+      "import": {
+        "types": "./dist/types.d.ts",
+        "default": "./dist/types.js"
+      },
+      "require": {
+        "types": "./dist/types.d.cts",
+        "default": "./dist/types.js"
+      },
+      "default": "./dist/types.js"
+    },
+    "./cache": {
+      "types": "./dist/cache.d.ts",
+      "import": "./dist/cache.js",
+      "default": "./dist/cache.js"
+    }
   },
   "maintainers": [
     {
       "name": "Pavel Kondratov",
       "email": "p-kondratov@mail.ru",
-      "url": "https://developers.sber.ru/"
+      "url": "https://paulislava.space"
     }
   ],
   "dependencies": {
     "@mdx-js/mdx": "3.1.1",
-    "recma-mdx-escape-missing-components": "1.2.4"
+    "acorn": "8.15.0",
+    "acorn-jsx": "5.3.2",
+    "recma-mdx-escape-missing-components": "1.2.4",
+    "remark-gfm": "4.0.1",
+    "unist-util-visit": "5.0.0"
   },
-  "type": "module"
+  "type": "module",
+  "typesVersions": {
+    "*": {
+      "comments": [
+        "dist/comments.d.ts"
+      ],
+      "story": [
+        "dist/Story.d.ts"
+      ],
+      "components": [
+        "dist/utils/components.d.ts"
+      ],
+      "compiler": [
+        "dist/compiler.d.ts"
+      ],
+      "runtime": [
+        "dist/runtime.d.ts"
+      ],
+      "types": [
+        "dist/types.d.ts"
+      ],
+      "cache": [
+        "dist/cache.d.ts"
+      ]
+    }
+  }
 }
