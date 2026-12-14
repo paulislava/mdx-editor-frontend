@@ -60,7 +60,7 @@ test('embedded preview reports only the current editor source and compiles dupli
   try {
     await React.act(async () => root.render(React.createElement(View, { source: '<SampleH1 />' })));
     await React.act(flush);
-    assert.deepEqual(messages, [{ mdxLoaded: true }]);
+    assert.deepEqual(messages, [{ mdxLoaded: true, mdxValidation: true }]);
 
     const source = 'Текст\n\n<Missing />';
     await React.act(async () => { send(source); send(source); await flush(); });
@@ -80,6 +80,62 @@ test('embedded preview reports only the current editor source and compiles dupli
     await React.act(async () => { send('<Legacy />', false); await flush(); });
     assert.match(messages.at(-1).mdxError, /Legacy/);
   } finally {
+    await React.act(async () => root.unmount());
+    dom.window.close();
+    for (const [name, descriptor] of Object.entries(previous)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+});
+
+test('validation returns one final response per request after rendering, including React errors', async () => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test' });
+  const globals = { window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.fromEntries(Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  const messages = [];
+  const parent = { postMessage: (message, targetOrigin) => messages.push({ ...message, targetOrigin }) };
+  Object.defineProperty(dom.window, 'parent', { value: parent });
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { configurable: true, value });
+  const root = createRoot(document.getElementById('root'));
+  const Badge = ({ tone }) => {
+    if (tone === 'invalid') throw new Error('Неизвестный тон Badge');
+    return React.createElement('b', null, tone);
+  };
+  const View = getTemplate({ Badge }, ({ children }) => React.createElement('section', null, children));
+  const origin = 'https://admin.test';
+  const send = (source, id) => window.dispatchEvent(new window.MessageEvent('message', {
+    data: { mdx: source, mdxValidationId: id },
+    origin,
+    source: parent,
+  }));
+  const validate = async (source, id) => {
+    await React.act(async () => send(source, id));
+    for (let i = 0; i < 50 && !messages.some((message) => message.mdxValidationId === id); i += 1) {
+      await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    }
+    const reports = messages.filter((message) => message.mdxValidationId === id);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].mdxSource, source);
+    assert.equal(reports[0].targetOrigin, origin);
+    return reports[0].mdxDiagnostics;
+  };
+  const originalConsoleError = console.error;
+  console.error = (...args) => {
+    if (args.some((arg) => /Неизвестный тон Badge|<Badge> component/.test(String(arg)))) return;
+    originalConsoleError(...args);
+  };
+  try {
+    await React.act(async () => root.render(React.createElement(View, { source: 'Образец' })));
+    assert.deepEqual(await validate('<Badge tone="green" />', 'before'), []);
+    const failures = await validate('<Badge tone="invalid" />', 'after');
+    assert.deepEqual(failures.map(({ message }) => message), ['Неизвестный тон Badge']);
+    assert.deepEqual((await validate('<Badge tone="invalid" />', 'repeat')).map(({ message }) => message), ['Неизвестный тон Badge']);
+    assert.deepEqual(await validate('<Badge tone="green" />', 'fixed'), []);
+    assert.equal(document.querySelectorAll('b').length, 2);
+    assert.ok((await validate('<Badge', 'syntax'))[0].message);
+  } finally {
+    console.error = originalConsoleError;
     await React.act(async () => root.unmount());
     dom.window.close();
     for (const [name, descriptor] of Object.entries(previous)) {

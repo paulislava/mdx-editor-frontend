@@ -46,10 +46,20 @@ type PreviewRequest = {
   source: string;
   fromEditor: boolean;
   batch: boolean;
+  validation?: { id: string; origin: string };
 };
 
 const reportDiagnostics = (request: PreviewRequest, diagnostics: MdxRenderError[]) => {
-  if (request.batch) {
+  if (request.validation) {
+    window.parent.postMessage(
+      {
+        mdxValidationId: request.validation.id,
+        mdxSource: request.source,
+        mdxDiagnostics: diagnostics,
+      },
+      request.validation.origin
+    );
+  } else if (request.batch) {
     window.parent.postMessage({ mdxSource: request.source, mdxDiagnostics: diagnostics }, '*');
   } else if (request.fromEditor || window.parent === window) {
     diagnostics.forEach((diagnostic) => {
@@ -66,7 +76,6 @@ const pluginReplaceMissingComponents = (
   diagnostics: MdxRenderError[]
 ) => {
   return (tree: ReactNode, file: any) => {
-
     const isMissing = (name: string | undefined, node: any) => {
       if (
         !name ||
@@ -150,11 +159,11 @@ const pluginReplaceMissingComponents = (
         if (attribute.value?.data?.estree) walkExpression(attribute.value.data.estree);
       }
     });
-
   };
 };
 
 type MdxWithBoundaryProps = {
+  onRenderComplete?: () => void;
   onRenderError: (error: Error) => void;
   Mdx: React.ReactNode;
   SectionComp: React.ComponentType<any>;
@@ -165,6 +174,16 @@ type MdxWithBoundaryProps = {
 type MdxWithBoundaryState = {
   error?: Error;
 };
+
+function ReportRenderComplete({ onComplete }: { onComplete: () => void }) {
+  useEffect(() => {
+    // Let the error boundary handle commit errors before reporting success.
+    const timer = window.setTimeout(onComplete, 0);
+    return () => window.clearTimeout(timer);
+  }, [onComplete]);
+
+  return null;
+}
 
 class MdxWithBoundary extends React.Component<MdxWithBoundaryProps, MdxWithBoundaryState> {
   constructor(props: MdxWithBoundaryProps) {
@@ -197,7 +216,7 @@ class MdxWithBoundary extends React.Component<MdxWithBoundaryProps, MdxWithBound
       );
     }
 
-    const { Mdx, SectionComp, sectionProps, sectionPropsWhite } = this.props;
+    const { Mdx, SectionComp, sectionProps, sectionPropsWhite, onRenderComplete } = this.props;
 
     return (
       <>
@@ -205,6 +224,7 @@ class MdxWithBoundary extends React.Component<MdxWithBoundaryProps, MdxWithBound
         <SectionComp white {...sectionPropsWhite}>
           {Mdx}
         </SectionComp>
+        {onRenderComplete && <ReportRenderComplete onComplete={onRenderComplete} />}
       </>
     );
   }
@@ -220,6 +240,8 @@ export function getTemplate<SectionProps extends Record<string, any>>(
     const [error, setError] = useState<MdxRenderError | null>(null);
     const [preview, setPreview] = useState<{
       element: React.ReactNode;
+      validationId?: string;
+      onRenderComplete?: () => void;
       onRenderError: (error: Error) => void;
     } | null>(null);
 
@@ -237,20 +259,30 @@ export function getTemplate<SectionProps extends Record<string, any>>(
         if (
           previous?.source === request.source &&
           previous.fromEditor === request.fromEditor &&
-          previous.batch === request.batch
+          previous.batch === request.batch &&
+          previous.validation?.id === request.validation?.id &&
+          previous.validation?.origin === request.validation?.origin
         ) {
           return;
         }
 
         requestRef.current = request;
         const diagnostics: MdxRenderError[] = [];
+        let reported = false;
+        const report = (result: MdxRenderError[]) => {
+          if (requestRef.current !== request || (request.validation && reported)) return;
+          reported = true;
+          reportDiagnostics(request, result);
+        };
 
         try {
           const compiledSource = await compileMdxSource(request.source, {
             knownComponents: null,
             unknownComponents: 'ignore',
             legacyTightJsxParagraphs: true,
-            mdxOptions: { remarkPlugins: [[pluginReplaceMissingComponents, components, diagnostics]] },
+            mdxOptions: {
+              remarkPlugins: [[pluginReplaceMissingComponents, components, diagnostics]],
+            },
           });
           if (requestRef.current !== request) return;
 
@@ -259,14 +291,16 @@ export function getTemplate<SectionProps extends Record<string, any>>(
           });
           if (requestRef.current !== request) return;
 
-          reportDiagnostics(request, diagnostics);
+          if (!request.validation) report(diagnostics);
           setPreview({
             element,
+            validationId: request.validation?.id,
+            onRenderComplete: request.validation ? () => report(diagnostics) : undefined,
             onRenderError: (error) => {
-              if (requestRef.current === request) {
-                const diagnostic = toRenderError(error);
-                reportDiagnostics(request, request.batch ? [...diagnostics, diagnostic] : [diagnostic]);
-              }
+              const diagnostic = toRenderError(error);
+              report(
+                request.batch || request.validation ? [...diagnostics, diagnostic] : [diagnostic]
+              );
             },
           });
           setError(null);
@@ -274,7 +308,7 @@ export function getTemplate<SectionProps extends Record<string, any>>(
           if (requestRef.current !== request) return;
           const diagnostic = toRenderError(error);
           setError(diagnostic);
-          reportDiagnostics(request, [diagnostic]);
+          report([diagnostic]);
         }
       },
       [components]
@@ -283,11 +317,22 @@ export function getTemplate<SectionProps extends Record<string, any>>(
     useEffect(() => {
       const handleMessage = (event: MessageEvent) => {
         if (event.source !== window.parent || typeof event.data?.mdx !== 'string') return;
-        void compileMdx({ source: event.data.mdx, fromEditor: true, batch: event.data.mdxDiagnostics === true });
+        const id = event.data.mdxValidationId;
+        if (
+          id !== undefined &&
+          (typeof id !== 'string' || !id || !/^https?:\/\//.test(event.origin))
+        )
+          return;
+        void compileMdx({
+          source: event.data.mdx,
+          fromEditor: true,
+          batch: event.data.mdxDiagnostics === true,
+          validation: id === undefined ? undefined : { id, origin: event.origin },
+        });
       };
 
       window.addEventListener('message', handleMessage);
-      window.parent.postMessage({ mdxLoaded: true }, '*');
+      window.parent.postMessage({ mdxLoaded: true, mdxValidation: true }, '*');
 
       return () => {
         requestRef.current = null;
@@ -316,10 +361,12 @@ export function getTemplate<SectionProps extends Record<string, any>>(
 
     return (
       <MdxWithBoundary
+        key={preview.validationId}
         SectionComp={SectionComp}
         sectionProps={sectionProps}
         sectionPropsWhite={sectionPropsWhite}
         Mdx={preview.element}
+        onRenderComplete={preview.onRenderComplete}
         onRenderError={preview.onRenderError}
       />
     );
