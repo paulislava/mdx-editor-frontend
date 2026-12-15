@@ -7,6 +7,7 @@ import { remarkHeadingAnnotations } from './headingAnnotations.js';
 import { remarkLegacyDisplayMath } from './legacyDisplayMath.js';
 import { remarkLegacyHtmlComments } from './legacyHtmlComments.js';
 import { remarkLegacyMalformedText } from './legacyMalformedText.js';
+import { restoreLegacyVisualHeading } from './visualLegacyHeading.js';
 import {
   extendLegacyJsxAdaptation,
   restoreOriginalErrorPosition,
@@ -31,7 +32,13 @@ export type VisualMdxNode = {
   url?: string;
   title?: string | null;
   alt?: string | null;
-  attributes?: { position?: VisualMdxNode['position'] }[];
+  attributes?: {
+    type?: string;
+    name?: string;
+    value?: string | null | { type: string; value: string };
+    position?: VisualMdxNode['position'];
+  }[];
+  legacyJsx?: boolean;
   position?: { start: VisualSourcePoint; end: VisualSourcePoint };
 };
 
@@ -66,17 +73,38 @@ export function parseVisualMdx(source: string): VisualMdxNode {
         point.offset = offset;
       }
 
-      function restoreNode(node: Pick<VisualMdxNode, 'position' | 'children' | 'attributes'>) {
-        if (node.position) {
-          restorePoint(node.position.start);
-          restorePoint(node.position.end);
-        }
-        node.attributes?.forEach(restoreNode);
-        node.children?.forEach(restoreNode);
+      function restorePosition(node: Pick<VisualMdxNode, 'position'>) {
+        if (!node.position) return;
+        restorePoint(node.position.start);
+        restorePoint(node.position.end);
       }
 
-      restoreNode(root);
-      return root;
+      function restoreNode(node: VisualMdxNode): VisualMdxNode {
+        const start = node.position?.start.offset;
+        const end = node.position?.end.offset;
+
+        // Only reproject a JSX heading enclosed by the compatibility retry.
+        if (
+          node.type === 'mdxFlowExpression' &&
+          start !== undefined &&
+          end !== undefined &&
+          ranges.some(([from, to]) => from === start + 1 && to === end - 1)
+        ) {
+          const heading = restoreLegacyVisualHeading(
+            source,
+            restoreOriginalOffset(start, insertions),
+            restoreOriginalOffset(end, insertions)
+          );
+          if (heading) return heading;
+        }
+
+        restorePosition(node);
+        node.attributes?.forEach(restorePosition);
+        if (node.children) node.children = node.children.map(restoreNode);
+        return node;
+      }
+
+      return restoreNode(root);
     } catch (error) {
       const wrapped = extendLegacyJsxAdaptation(
         adapted,
