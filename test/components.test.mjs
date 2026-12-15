@@ -54,6 +54,7 @@ test('serializes registry and aliased component documentation and typed prop met
       interface CardProps {
         /** Заголовок карточки. */
         title: string;
+        requiredUndefined: string | undefined;
         /** @description Показывать фон. */
         shaded?: boolean;
         /** Вариант оформления. */
@@ -90,7 +91,10 @@ test('serializes registry and aliased component documentation and typed prop met
     assert.equal(result.Caption.description, 'Подпись.');
     assert.ok(Array.isArray(result.Undocumented));
 
-    const { title, shaded, variant, columns } = Object.fromEntries(result.LocalAlias.attributes.map((attr) => [attr.name, attr]));
+    const { title, shaded, variant, columns, requiredUndefined } = Object.fromEntries(result.LocalAlias.attributes.map((attr) => [attr.name, attr]));
+    assert.equal(title.required, true);
+    assert.equal(requiredUndefined.required, true);
+    assert.equal(shaded.required, false);
     assert.equal(title.description, 'Заголовок карточки.');
     assert.equal(shaded.description, 'Показывать фон.');
     assert.equal(shaded.type, 'boolean');

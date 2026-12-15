@@ -25,6 +25,7 @@ type ValueDescription = { value: LiteralValue; description: string };
 
 type Attribute = {
   name: string;
+  required: boolean;
   type?: string;
   possibleTypes: string[];
   possibleValues: LiteralValue[];
@@ -251,6 +252,7 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
           : [];
         return {
           name: property.getName(),
+          required: !(property.flags & ts.SymbolFlags.Optional),
           type: primitive ?? (possibleValues.length > 0 ? 'enum' : undefined),
           possibleTypes,
           possibleValues,
