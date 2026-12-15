@@ -14,7 +14,7 @@ test('resolves imported and nested spreads in order without inspecting component
       baseUrl: '.', paths: { '@/*': ['src/*'] }, strict: true
     }, include: ['src'] }));
     await writeFile(path.join(root, 'src', 'typography.ts'), `
-      export function Heading(props: { title: string }) { return { nested: 1 }; }
+      export function Heading(props: { title: string; __typename: 'Heading' }) { return { nested: 1 }; }
       export function Other(props: { count: number }) { return null; }
       export const typography = { h1: Heading, shared: Heading } as const;
       export const alias = typography;

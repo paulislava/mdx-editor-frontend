@@ -231,6 +231,7 @@ export async function generateComponentsTypes(config?: ComponentsConfig) {
     return checker
       .getTypeOfSymbol(props)
       .getProperties()
+      .filter((property) => property.getName() !== '__typename')
       .map((property) => {
         const propType = checker.getTypeOfSymbol(property);
         const primitive =
