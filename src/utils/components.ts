@@ -51,6 +51,7 @@ const primitiveTypes = new Map<number, string>([
 
 function getPrimitiveType(type: ts.Type) {
   if (type.flags & ts.TypeFlags.Boolean) return 'boolean';
+  if (type.getCallSignatures().length) return 'function';
   return primitiveTypes.get(type.flags);
 }
 

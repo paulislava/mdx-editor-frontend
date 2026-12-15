@@ -51,7 +51,10 @@ test('serializes registry and aliased component documentation and typed prop met
   try {
     await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true } }));
     await writeFile(path.join(root, 'components.ts'), `
+      type TransitionHandler = (event: { propertyName: string }) => void;
       interface CardProps {
+        onTransitionEnd?: TransitionHandler;
+        transform: ((value: string) => string) | null;
         /** Заголовок карточки. */
         title: string;
         requiredUndefined: string | undefined;
@@ -91,13 +94,16 @@ test('serializes registry and aliased component documentation and typed prop met
     assert.equal(result.Caption.description, 'Подпись.');
     assert.ok(Array.isArray(result.Undocumented));
 
-    const { title, shaded, variant, columns, requiredUndefined } = Object.fromEntries(result.LocalAlias.attributes.map((attr) => [attr.name, attr]));
+    const { title, shaded, variant, columns, requiredUndefined, onTransitionEnd, transform } = Object.fromEntries(result.LocalAlias.attributes.map((attr) => [attr.name, attr]));
     assert.equal(title.required, true);
     assert.equal(requiredUndefined.required, true);
     assert.equal(shaded.required, false);
     assert.equal(title.description, 'Заголовок карточки.');
     assert.equal(shaded.description, 'Показывать фон.');
     assert.equal(shaded.type, 'boolean');
+    assert.equal(onTransitionEnd.type, 'function');
+    assert.equal(transform.type, 'function');
+    assert.deepEqual(transform.possibleTypes, ['null', 'function']);
     assert.equal(variant.type, 'enum');
     assert.deepEqual(variant.possibleValues, ['', 'wide']);
     assert.equal(columns.type, 'enum');
