@@ -5,6 +5,15 @@ import { decodeLegacyJsxText } from './sourceCompatibility.js';
 import type { VisualMdxNode } from './visual-parser.js';
 
 const jsxParser = Parser.extend(acornJsx());
+const formatTags = new Map([
+  ['strong', 'strong'],
+  ['b', 'strong'],
+  ['em', 'em'],
+  ['i', 'em'],
+  ['u', 'u'],
+  ['del', 'del'],
+  ['s', 'del'],
+]);
 
 type SourceRange = { start: number; end: number };
 type JsxAttribute = SourceRange & {
@@ -70,12 +79,16 @@ export function restoreLegacyVisualHeading(
 
       const tag = node.openingElement;
       const name = tag?.name.name;
-      if (node.type !== 'JSXElement' || !tag || inLink || (name !== 'a' && name !== 'br')) return;
-      if (name === 'br' && (!tag.selfClosing || tag.attributes.length)) return;
+      if (node.type !== 'JSXElement' || !tag || !name) return;
+      const formatTag = formatTags.get(name);
+      if (formatTag) {
+        if (tag.selfClosing || tag.attributes.length) return;
+      } else if (inLink || (name !== 'a' && name !== 'br')) return;
+      else if (name === 'br' && (!tag.selfClosing || tag.attributes.length)) return;
 
-      const content = phrasing(node.children ?? [], name === 'a');
+      const content = phrasing(node.children ?? [], inLink || name === 'a');
       if (!content) return;
-      children.push(element(node, 'mdxJsxTextElement', content));
+      children.push({ ...element(node, 'mdxJsxTextElement', content), name: formatTag ?? name });
     }
     return children;
   }
