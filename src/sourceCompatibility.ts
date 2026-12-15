@@ -163,6 +163,31 @@ export function wrapLegacyJsxBoundary(
   };
 }
 
+export function extendLegacyJsxAdaptation(
+  source: string,
+  error: BoundaryError,
+  ranges: Array<[number, number]>,
+  insertions: number[]
+) {
+  const wrapped = wrapLegacyJsxBoundary(source, error, ranges);
+  if (!wrapped) return null;
+
+  const moveOffset = (offset: number) =>
+    offset + wrapped.insertions.filter((insertion, index) => insertion - index <= offset).length;
+  return {
+    source: wrapped.source,
+    ranges: [
+      ...ranges.map(([start, end]): [number, number] => [moveOffset(start), moveOffset(end)]),
+      wrapped.range,
+    ],
+    insertions: [...insertions.map(moveOffset), ...wrapped.insertions],
+  };
+}
+
+export function restoreOriginalOffset(offset: number, insertions: number[]) {
+  return offset - insertions.filter((insertion) => insertion < offset).length;
+}
+
 export function restoreOriginalErrorPosition(
   error: any,
   original: string,
@@ -178,10 +203,7 @@ export function restoreOriginalErrorPosition(
         .reduce((sum, line) => sum + line.length + 1, 0) +
         point.column -
         1;
-    const originalOffset = Math.max(
-      0,
-      offset - insertions.filter((insertion) => insertion <= offset).length
-    );
+    const originalOffset = restoreOriginalOffset(offset, insertions);
     const before = original.slice(0, originalOffset);
 
     return {

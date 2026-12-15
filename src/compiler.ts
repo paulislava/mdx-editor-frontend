@@ -2,7 +2,7 @@ import { compile } from '@mdx-js/mdx';
 import type { CompileOptions } from '@mdx-js/mdx';
 import remarkGfm from 'remark-gfm';
 
-import { restoreOriginalErrorPosition, wrapLegacyJsxBoundary } from './sourceCompatibility.js';
+import { extendLegacyJsxAdaptation, restoreOriginalErrorPosition } from './sourceCompatibility.js';
 import { remarkHeadingAnnotations } from './headingAnnotations.js';
 import { remarkLegacyHtmlComments } from './legacyHtmlComments.js';
 import { remarkLegacyDisplayMath } from './legacyDisplayMath.js';
@@ -304,20 +304,11 @@ export async function compileMdx(source: string, options: CompileMdxOptions): Pr
 
       return String(result);
     } catch (error) {
-      const wrapped = wrapLegacyJsxBoundary(adapted, error as any, adaptedRanges);
+      const wrapped = extendLegacyJsxAdaptation(adapted, error as any, adaptedRanges, insertions);
 
       if (!wrapped) throw restoreOriginalErrorPosition(error, source, adapted, insertions);
-      const moveOffset = (offset: number) =>
-        offset +
-        wrapped.insertions.filter((insertion, index) => insertion - index <= offset).length;
-      adaptedRanges = adaptedRanges.map(([start, end]) => [moveOffset(start), moveOffset(end)]);
-      adaptedRanges.push(wrapped.range);
-      insertions = insertions.map(
-        (offset) =>
-          offset +
-          wrapped.insertions.filter((insertion, index) => insertion - index <= offset).length
-      );
-      insertions.push(...wrapped.insertions);
+      adaptedRanges = wrapped.ranges;
+      insertions = wrapped.insertions;
       adapted = wrapped.source;
     }
   }
